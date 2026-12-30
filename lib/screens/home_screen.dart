@@ -1,340 +1,240 @@
 import 'package:flutter/material.dart';
-
+import 'package:intl/intl.dart';
 import '../services/database_service.dart';
+import '../services/token_service.dart';
+import '../services/report_service.dart';
+import '../widgets/sales_chart.dart';
+import '../theme/app_colors.dart';
+import '../widgets/business_title.dart';
 import '../widgets/common.dart';
-
-import 'tables_screen.dart';
-import 'history_screen.dart';
+import 'tokens_screen.dart';
 import 'reports_screen.dart';
-import 'menu_screen.dart';
 import 'settings_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
-
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  int index = 0;
-  final dashboardKey = GlobalKey<_DashboardTabState>();
-
-  late final pages = [
-    DashboardTab(key: dashboardKey),
-    TablesScreen(),
-    HistoryScreen(),
-    ReportsScreen(),
-    SettingsScreen(),
-  ];
-
+  int _index = 0;
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      body: pages[index],
-      bottomNavigationBar: NavigationBar(
-        height: 72,
-        selectedIndex: index,
-        onDestinationSelected: (value) {
-          setState(() {
-            index = value;
-          });
-          if (value == 0) {
-            dashboardKey.currentState?.load();
-          }
+  Widget build(BuildContext context) => Scaffold(
+        body: switch (_index) {
+          0 => const _Dashboard(),
+          1 => const TokensScreen(),
+          2 => const ReportsScreen(),
+          _ => const SettingsScreen()
         },
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.dashboard_outlined),
-            selectedIcon: Icon(Icons.dashboard),
-            label: 'Home',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.table_bar_outlined),
-            selectedIcon: Icon(Icons.table_bar),
-            label: 'Tables',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.receipt_long_outlined),
-            selectedIcon: Icon(Icons.receipt_long),
-            label: 'History',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.bar_chart_outlined),
-            selectedIcon: Icon(Icons.bar_chart),
-            label: 'Reports',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings),
-            label: 'Settings',
-          ),
-        ],
-      ),
-    );
-  }
+        bottomNavigationBar: NavigationBar(
+            selectedIndex: _index,
+            onDestinationSelected: (index) => setState(() => _index = index),
+            destinations: const [
+              NavigationDestination(
+                  icon: Icon(Icons.home_outlined),
+                  selectedIcon: Icon(Icons.home),
+                  label: 'Home'),
+              NavigationDestination(
+                  icon: Icon(Icons.receipt_long_outlined),
+                  selectedIcon: Icon(Icons.receipt_long),
+                  label: 'Tokens'),
+              NavigationDestination(
+                  icon: Icon(Icons.bar_chart_outlined),
+                  selectedIcon: Icon(Icons.bar_chart),
+                  label: 'Reports'),
+              NavigationDestination(
+                  icon: Icon(Icons.grid_view_outlined),
+                  selectedIcon: Icon(Icons.grid_view),
+                  label: 'More'),
+            ]),
+      );
 }
 
-class DashboardTab extends StatefulWidget {
-  const DashboardTab({super.key});
-
+class _Dashboard extends StatefulWidget {
+  const _Dashboard();
   @override
-  State<DashboardTab> createState() => _DashboardTabState();
+  State<_Dashboard> createState() => _DashboardState();
 }
 
-class _DashboardTabState extends State<DashboardTab> {
-  Map<String, dynamic>? summary;
-
+class _DashboardState extends State<_Dashboard> {
+  Map<String, dynamic>? _summary;
+  List<TokenRecord> _tokens = [];
+  SalesReport? _trend;
+  bool _failed = false;
   @override
   void initState() {
     super.initState();
-    load();
+    _load();
   }
 
-  Future<void> load() async {
-    final result = await DatabaseService.instance.todaySummary();
-
-    if (!mounted) return;
-
-    setState(() {
-      summary = result;
-    });
+  Future<void> _load() async {
+    try {
+      final summary = await DatabaseService.instance.todaySummary();
+      final tokens = await TokenService.instance.list(day: DateTime.now());
+      final today = DateUtils.dateOnly(DateTime.now());
+      final trend = await ReportService.instance
+          .load(today.subtract(const Duration(days: 6)), today);
+      if (mounted) {
+        setState(() {
+          _summary = summary;
+          _tokens = tokens;
+          _trend = trend;
+          _failed = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _failed = true);
+    }
   }
 
   @override
-  Widget build(BuildContext context) {
-    final data = summary;
-
-    return Scaffold(
-      appBar: AppBar(
-        elevation: 0,
-        titleSpacing: 18,
-        title: const Row(
-          children: [
-            Icon(Icons.local_bar_rounded),
-            SizedBox(width: 10),
-            Text(
-              'Gavthan Bar and Restro',
-              style: TextStyle(
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ],
-        ),
-      ),
-      body: RefreshIndicator(
-        onRefresh: load,
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(
-            16,
-            18,
-            16,
-            25,
-          ),
-          children: [
-            const SectionTitle(
-              title: "Today's Dashboard",
-              subtitle: 'Finalized bills only',
-            ),
-            const SizedBox(height: 4),
-            Text(
-              '${DateTime.now().day}/${DateTime.now().month}/${DateTime.now().year}',
-              style: const TextStyle(
-                color: Colors.black45,
-                fontSize: 12,
-              ),
-            ),
-            const SizedBox(height: 16),
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final width = constraints.maxWidth;
-
-                final crossAxisCount = width >= 700 ? 4 : 2;
-
-                final aspectRatio = width >= 700 ? 1.6 : 1.35;
-
-                return GridView.count(
-                  crossAxisCount: crossAxisCount,
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  crossAxisSpacing: 12,
-                  mainAxisSpacing: 12,
-                  childAspectRatio: aspectRatio,
-                  children: [
-                    StatCard(
-                      title: "Today's Revenue",
-                      value: money(
-                        data?['sales'] ?? 0,
-                      ),
-                      icon: Icons.currency_rupee,
-                      background: softGreen,
-                    ),
-                    StatCard(
-                      title: 'Active Tables',
-                      value: '${data?['open'] ?? 0}',
-                      icon: Icons.table_bar,
-                      background: softBlue,
-                    ),
-                    StatCard(
-                      title: 'Draft Orders',
-                      value: '${data?['draft'] ?? 0}',
-                      icon: Icons.edit_note,
-                      background: softOrange,
-                    ),
-                    StatCard(
-                      title: 'Low Stock',
-                      value: '${data?['low'] ?? 0}',
-                      icon: Icons.inventory_2_outlined,
-                      background: softRed,
-                    ),
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const BusinessTitle()),
+        body: RefreshIndicator(
+            onRefresh: _load,
+            child: ListView(
+                padding: const EdgeInsets.all(16),
+                physics: const AlwaysScrollableScrollPhysics(),
+                children: [
+                  Container(
+                      padding: const EdgeInsets.all(24),
+                      decoration: BoxDecoration(
+                          color: AppColors.dark,
+                          borderRadius: BorderRadius.circular(24)),
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                                DateFormat('EEEE, dd MMM')
+                                    .format(DateTime.now()),
+                                style: const TextStyle(
+                                    color: AppColors.textOnDark)),
+                            const SizedBox(height: 12),
+                            const Text("Today's sales",
+                                style: TextStyle(
+                                    color: AppColors.textOnDark, fontSize: 16)),
+                            const SizedBox(height: 8),
+                            FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(money(_summary?['sales'] ?? 0),
+                                    style: const TextStyle(
+                                        color: AppColors.textOnDark,
+                                        fontSize: 32,
+                                        fontWeight: FontWeight.w800))),
+                            const SizedBox(height: 12),
+                            const Text('From saved bills and tokens',
+                                style: TextStyle(
+                                    color: AppColors.textOnDark, fontSize: 12)),
+                            const SizedBox(height: 8),
+                            Align(
+                                alignment: Alignment.centerRight,
+                                child: Container(
+                                    height: 5,
+                                    width: 96,
+                                    decoration: BoxDecoration(
+                                        color: AppColors.primary,
+                                        borderRadius:
+                                            BorderRadius.circular(8)))),
+                          ])),
+                  const SizedBox(height: 16),
+                  LayoutBuilder(builder: (context, constraints) {
+                    final columns =
+                        MediaQuery.textScalerOf(context).scale(14) > 20 ? 2 : 3;
+                    final width =
+                        (constraints.maxWidth - 12 * (columns - 1)) / columns;
+                    return Wrap(spacing: 12, runSpacing: 12, children: [
+                      _metric(
+                          'Tokens today',
+                          '${_tokens.where((t) => !t.cancelled).length}',
+                          Icons.receipt_long_outlined,
+                          width),
+                      _metric('Draft orders', '${_summary?['draft'] ?? 0}',
+                          Icons.edit_note, width),
+                      _metric('Low stock', '${_summary?['low'] ?? 0}',
+                          Icons.inventory_2_outlined, width),
+                    ]);
+                  }),
+                  const SizedBox(height: 24),
+                  FilledButton.icon(
+                      onPressed: () async {
+                        await Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                                builder: (_) =>
+                                    const TokensScreen(startNew: true)));
+                        if (mounted) await _load();
+                      },
+                      icon: const Icon(Icons.add),
+                      label: const Text('New token')),
+                  const SizedBox(height: 24),
+                  if (_trend != null) ...[
+                    const SectionTitle(
+                        title: 'Sales trend', subtitle: 'Last seven days'),
+                    const SizedBox(height: 12),
+                    SalesChart(daily: _trend!.daily),
+                    const SizedBox(height: 24),
                   ],
-                );
-              },
-            ),
-            const SizedBox(height: 22),
-            const SectionTitle(
-              title: 'Quick Actions',
-              subtitle: 'Common staff operations',
-            ),
-            const SizedBox(height: 10),
-            _ActionCard(
-              icon: Icons.table_bar,
-              iconColor: primary,
-              title: 'Open Tables',
-              subtitle: 'Open table → customer → start order',
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => const TablesScreen(),
-                  ),
-                );
-              },
-            ),
-            const SizedBox(height: 10),
-            _ActionCard(
-              icon: Icons.restaurant_menu,
-              iconColor: accent,
-              title: 'Menu & Stock',
-              subtitle: 'Manage items, prices and stock',
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => const MenuScreen(),
-                  ),
-                );
-              },
-            ),
-            const SizedBox(height: 10),
-            _ActionCard(
-              icon: Icons.receipt_long,
-              iconColor: Colors.orange,
-              title: 'Sales History',
-              subtitle: 'View previous bills and revenue',
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => const HistoryScreen(),
-                  ),
-                );
-              },
-            ),
-            const SizedBox(height: 10),
-            _ActionCard(
-              icon: Icons.bar_chart,
-              iconColor: Colors.purple,
-              title: 'Reports',
-              subtitle: 'Day, week and month revenue',
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => const ReportsScreen(),
-                  ),
-                );
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ActionCard extends StatelessWidget {
-  final IconData icon;
-  final Color iconColor;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-
-  const _ActionCard({
-    required this.icon,
-    required this.iconColor,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return AppCard(
-      padding: EdgeInsets.zero,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Row(
-            children: [
-              Container(
-                width: 46,
-                height: 46,
-                decoration: BoxDecoration(
-                  color: iconColor.withOpacity(.10),
-                  borderRadius: BorderRadius.circular(13),
-                ),
-                child: Icon(
-                  icon,
-                  color: iconColor,
-                ),
-              ),
-              const SizedBox(width: 13),
-              Expanded(
-                child: Column(
+                  const SectionTitle(
+                      title: 'Recent tokens',
+                      subtitle: 'Your latest drafts and saved tokens'),
+                  const SizedBox(height: 12),
+                  if (_failed)
+                    OutlinedButton(
+                        onPressed: _load,
+                        child: const Text('Retry loading dashboard')),
+                  if (_tokens.isEmpty && !_failed)
+                    const AppCard(
+                        child: Padding(
+                            padding: EdgeInsets.all(16),
+                            child: Text('Ready for your first token today.'))),
+                  ..._tokens.take(5).map((token) => Card(
+                      child: ListTile(
+                          leading: const Icon(Icons.receipt_long_outlined),
+                          title: Text(token.label),
+                          subtitle: Text(token.cancelled
+                              ? 'Cancelled'
+                              : token.closed
+                                  ? 'Saved • ${token.mode}'
+                                  : 'Draft'),
+                          trailing: Text(money(token.total)),
+                          onTap: () async {
+                            await Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                    builder: (_) => const TokensScreen()));
+                            if (mounted) await _load();
+                          }))),
+                  const SizedBox(height: 24),
+                  const AppCard(
+                      child: Row(children: [
+                    Icon(Icons.offline_bolt_outlined, color: AppColors.success),
+                    SizedBox(width: 12),
+                    Expanded(
+                        child: Text(
+                            'Works offline\nYour restaurant data stays on this device.'))
+                  ])),
+                  const SizedBox(height: 24),
+                  const Text('Built by Prakash Patil',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                          color: AppColors.textSecondary, fontSize: 12)),
+                ])),
+      );
+  Widget _metric(String title, String value, IconData icon, double width) =>
+      SizedBox(
+          width: width,
+          child: AppCard(
+              child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      title,
-                      style: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      subtitle,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: Colors.black54,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const Icon(
-                Icons.chevron_right,
-                color: Colors.black38,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+                Icon(icon, color: AppColors.dark),
+                const SizedBox(height: 8),
+                Text(value,
+                    style: const TextStyle(
+                        fontSize: 24, fontWeight: FontWeight.w800)),
+                Text(title,
+                    style: const TextStyle(
+                        color: AppColors.textSecondary, fontSize: 12)),
+              ])));
 }

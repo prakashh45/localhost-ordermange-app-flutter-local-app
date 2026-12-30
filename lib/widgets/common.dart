@@ -1,17 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import '../theme/app_colors.dart';
 
-const primary = Color(0xFF064A68);
-const primaryDark = Color(0xFF04384F);
-const accent = Color(0xFF16A765);
+const primary = AppColors.primary;
+const primaryDark = AppColors.dark;
+const accent = AppColors.success;
 
-const softBlue = Color(0xFFEAF5FB);
-const softGreen = Color(0xFFE5F8EE);
-const softOrange = Color(0xFFFFF4D8);
-const softRed = Color(0xFFFFE8E8);
+const softBlue = AppColors.softBlue;
+const softGreen = AppColors.softGreen;
+const softOrange = AppColors.softOrange;
+const softRed = AppColors.softRed;
 
 String money(num value) {
-  return '₹${NumberFormat('#,##0.00').format(value)}';
+  return NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 2)
+      .format(value);
 }
 
 class StatCard extends StatelessWidget {
@@ -35,7 +37,7 @@ class StatCard extends StatelessWidget {
         color: background,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
-          color: Colors.black.withOpacity(.04),
+          color: Colors.black.withValues(alpha: .04),
         ),
       ),
       padding: const EdgeInsets.all(14),
@@ -143,12 +145,13 @@ class AppCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: AppColors.surface,
         borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.border),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(.04),
-            blurRadius: 12,
+            color: AppColors.dark.withValues(alpha: .06),
+            blurRadius: 16,
             offset: const Offset(0, 4),
           ),
         ],

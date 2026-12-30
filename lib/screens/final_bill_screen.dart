@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../models/models.dart';
 import '../services/database_service.dart';
+import '../services/token_service.dart';
 import '../widgets/common.dart';
+import '../widgets/business_title.dart';
 import 'bill_success_screen.dart';
 
 class FinalBillScreen extends StatefulWidget {
@@ -31,11 +33,12 @@ class _FinalBillScreenState extends State<FinalBillScreen> {
         await DatabaseService.instance.getDraftOrderId(widget.customer.id);
     if (id != null) {
       final x = await DatabaseService.instance.getOrderItems(id);
-      if (mounted)
+      if (mounted) {
         setState(() {
           orderId = id;
           items = x;
         });
+      }
     }
   }
 
@@ -48,10 +51,11 @@ class _FinalBillScreenState extends State<FinalBillScreen> {
       _isFinalizing = true;
     });
 
-    final billNo =
-        'GBR-${DateFormat('yyyyMMdd-HHmmssSSS').format(DateTime.now())}-$orderId';
-
     try {
+      final token = await TokenService.instance.get(orderId!);
+      final billNo = token.data['sequence'] == null
+          ? 'GBR-${DateFormat('yyyyMMdd-HHmmssSSS').format(DateTime.now())}-$orderId'
+          : token.label;
       // Finalize exactly once.
       await DatabaseService.instance.finalizeOrder(
         orderId!,
@@ -109,10 +113,7 @@ class _FinalBillScreenState extends State<FinalBillScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Center(
-                        child: Text('Gavthan Bar and Restro',
-                            style: TextStyle(
-                                fontSize: 21, fontWeight: FontWeight.bold))),
+                    const BusinessTitle(),
                     const SizedBox(height: 4),
                     Center(
                         child: Text(

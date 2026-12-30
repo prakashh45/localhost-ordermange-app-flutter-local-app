@@ -437,11 +437,11 @@ class _CustomerOrderScreenState extends State<CustomerOrderScreen> {
         ),
       );
     } finally {
-      if (!mounted) return;
-
-      setState(() {
-        _changingItemIds.remove(item.id);
-      });
+      if (mounted) {
+        setState(() {
+          _changingItemIds.remove(item.id);
+        });
+      }
     }
   }
 

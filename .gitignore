@@ -5,3 +5,30 @@ build/
 .idea/
 .vscode/
 *.iml
+
+# Credentials and signing material, at any depth.
+.env
+.env.*
+*.jks
+*.keystore
+key.properties
+*.p12
+*.pfx
+*.pem
+service-account*.json
+credentials*.json
+service_account*.json
+*.key
+.secrets/
+secrets/
+.credentials/
+
+# Local business data and generated diagnostic/export files.
+*.db
+*.db-*
+*.db.*
+*.sqlite
+*.sqlite3
+*.log
+backups/
+local-data/

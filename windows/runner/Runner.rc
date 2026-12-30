@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "com.example" "\0"
-            VALUE "FileDescription", "gavthan_bar_restro" "\0"
+            VALUE "CompanyName", "Prakash Patil" "\0"
+            VALUE "FileDescription", "Tap Tally" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "gavthan_bar_restro" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 com.example. All rights reserved." "\0"
-            VALUE "OriginalFilename", "gavthan_bar_restro.exe" "\0"
-            VALUE "ProductName", "gavthan_bar_restro" "\0"
+            VALUE "InternalName", "TapTally" "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Prakash Patil." "\0"
+            VALUE "OriginalFilename", "TapTally.exe" "\0"
+            VALUE "ProductName", "Tap Tally" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

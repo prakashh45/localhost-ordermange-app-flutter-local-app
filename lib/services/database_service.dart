@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 import '../models/models.dart';
@@ -8,6 +10,7 @@ class DatabaseService {
   static final DatabaseService instance = DatabaseService._();
 
   Database? _db;
+  Future<Database>? _opening;
 
   static const _requiredTables = [
     'tables',
@@ -22,14 +25,41 @@ class DatabaseService {
 
   Future<Database> get db async {
     if (_db != null) return _db!;
+    _opening ??= _open();
+    try {
+      return _db = await _opening!;
+    } finally {
+      _opening = null;
+    }
+  }
+
+  Future<Database> _open() async {
     final dir = await getDatabasesPath();
-    _db = await openDatabase(
-      join(dir, 'gavthan_bar_restro.db'),
-      version: 2,
+    final path = join(dir, 'gavthan_bar_restro.db');
+    // Retain an untouched, checkpointed copy before upgrading installed data.
+    if (await File(path).exists()) {
+      final existing = await openDatabase(path, singleInstance: false);
+      try {
+        final version = await existing.getVersion();
+        if (version < 5) {
+          final result = await existing.rawQuery('PRAGMA wal_checkpoint(FULL)');
+          if (result.isNotEmpty && result.first.values.first != 0) {
+            throw StateError('Database is busy; please retry startup.');
+          }
+          await File(path).copy(
+            '$path.pre_v${version}_${DateTime.now().microsecondsSinceEpoch}',
+          );
+        }
+      } finally {
+        await existing.close();
+      }
+    }
+    return openDatabase(
+      path,
+      version: 5,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
-    return _db!;
   }
 
   Future<String> get databasePath async {
@@ -54,6 +84,7 @@ class DatabaseService {
   }
 
   Future<void> close() async {
+    if (_opening != null) await _opening;
     final current = _db;
     _db = null;
     await current?.close();
@@ -63,12 +94,50 @@ class DatabaseService {
     if (!await File(path).exists()) return false;
     Database? backup;
     try {
-      backup = await openDatabase(path, readOnly: true);
+      backup = await openDatabase(path, readOnly: true, singleInstance: false);
+      final version = await backup.getVersion();
+      if (version < 1 || version > 5) return false;
+      final integrity = await backup.rawQuery('PRAGMA integrity_check');
+      if (integrity.length != 1 || integrity.single.values.single != 'ok') {
+        return false;
+      }
       final rows = await backup.rawQuery(
         "SELECT name FROM sqlite_master WHERE type='table'",
       );
       final names = rows.map((row) => row['name'] as String).toSet();
-      return _requiredTables.every(names.contains);
+      if (!_requiredTables.every(names.contains)) return false;
+      final columns = <String, String>{
+        'tables': 'id,name,status,running_total',
+        'customers': 'id,table_id,name,created_at',
+        'categories': 'id,name',
+        'products': 'id,category_id,name,unit,price,stock,low_stock_at,active',
+        'orders': 'id,table_id,customer_id,status,created_at,closed_at',
+        'order_items': 'id,order_id,product_id,qty,price',
+        'payments': 'id,order_id,bill_no,mode,amount,paid_at',
+        'stock_transactions': 'id,product_id,type,qty,created_at',
+        if (version >= 3)
+          'business_profile': 'id,restaurant_name,logo,updated_at',
+        if (version >= 4) ...{
+          'token_metadata': 'order_id,token_day,sequence,revision,edited_at',
+          'order_line_snapshots': 'order_item_id,name,unit',
+          'token_edits': 'id,order_id,previous_state,edited_at',
+          'app_settings': 'key,value',
+        },
+        if (version >= 5) ...{
+          'parties': 'id,kind,name,phone,address,created_at',
+          'order_info':
+              'order_id,order_type,party_id,phone,address,delivery_charge,discount,discount_percent,delivery_status,cancelled_at',
+          'party_payments': 'id,party_id,amount,mode,paid_at',
+          'purchases': 'id,party_id,total,created_at',
+          'purchase_items': 'id,purchase_id,product_id,qty,cost',
+          'product_settings': 'product_id,track_stock,cost',
+        },
+      };
+      for (final entry in columns.entries) {
+        await backup
+            .rawQuery('SELECT ${entry.value} FROM ${entry.key} LIMIT 0');
+      }
+      return true;
     } catch (_) {
       return false;
     } finally {
@@ -77,6 +146,10 @@ class DatabaseService {
   }
 
   Future<File> createDatabaseBackup(String destinationPath) async {
+    if (await File(destinationPath).exists()) {
+      throw const FormatException(
+          'Choose a new backup filename; existing files are kept.');
+    }
     final current = await db;
     await current.rawQuery('PRAGMA wal_checkpoint(FULL)');
     final source = File(await databasePath);
@@ -85,12 +158,17 @@ class DatabaseService {
   }
 
   Future<void> restoreDatabase(String backupPath) async {
+    if (equals(absolute(backupPath), absolute(await databasePath))) {
+      throw const FormatException(
+          'Choose an exported backup, not the active database.');
+    }
     if (!await validateBackupFile(backupPath)) {
       throw Exception('This file is not a valid Gavthan database backup');
     }
 
     final targetPath = await databasePath;
-    final rollbackPath = '$targetPath.restore_backup';
+    final rollbackPath =
+        '$targetPath.restore_backup_${DateTime.now().microsecondsSinceEpoch}';
     final target = File(targetPath);
     final rollback = File(rollbackPath);
 
@@ -99,18 +177,20 @@ class DatabaseService {
       if (await target.exists()) await target.copy(rollbackPath);
       await File(backupPath).copy(targetPath);
       await db;
-      if (await rollback.exists()) await rollback.delete();
+      // Keep the previous database until its owner approves removal.
     } catch (error) {
+      await close();
       if (await rollback.exists()) {
         await rollback.copy(targetPath);
       }
-      await close();
       await db;
-      throw Exception('Restore failed: $error');
+      throw const FormatException(
+          'Restore failed. Your previous database was retained.');
     }
   }
 
   Future<void> _onCreate(Database db, int version) async {
+    await _createBusinessProfile(db);
     await db.execute('''
       CREATE TABLE tables(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -189,42 +269,20 @@ class DatabaseService {
       await db.insert('tables', {'name': 'Table $i'});
     }
 
-    final categoryIds = <String, int>{};
-    for (final name in ['Whisky', 'Beer', 'Food', 'Beverages', 'Soft Drinks']) {
-      categoryIds[name] = await db.insert('categories', {'name': name});
+    // No dishes are preloaded: each business adds its own. Generic categories
+    // let the first item be added from the token editor.
+    for (final name in [
+      'Food',
+      'Snacks',
+      'Beverages',
+      'Desserts',
+      'Bar',
+      'Other'
+    ]) {
+      await db.insert('categories', {'name': name});
     }
-
-    final seed = [
-      ['Royal Stag', 'Whisky', '30ml', 120.0, 80.0],
-      ['Royal Stag', 'Whisky', '60ml', 240.0, 60.0],
-      ['Royal Stag', 'Whisky', '90ml', 360.0, 40.0],
-      ['Blender Pride', 'Whisky', '30ml', 140.0, 50.0],
-      ['Blender Pride', 'Whisky', '60ml', 280.0, 40.0],
-      ['Blender Pride', 'Whisky', '90ml', 420.0, 30.0],
-      ['Beer', 'Beer', '650ml', 180.0, 70.0],
-      ['Snacks (Plate)', 'Food', 'Plate', 150.0, 100.0],
-      ['Water Bottle', 'Beverages', 'Bottle', 30.0, 100.0],
-      ['Cold Drink', 'Soft Drinks', 'Bottle', 60.0, 80.0],
-    ];
-
-    for (final x in seed) {
-      await db.insert('products', {
-        'category_id': categoryIds[x[1] as String],
-        'name': x[0],
-        'unit': x[2],
-        'price': x[3],
-        'stock': x[4],
-        'low_stock_at': 10,
-      });
-      await db.insert('stock_transactions', {
-        'product_id': await db
-            .rawQuery('SELECT last_insert_rowid()')
-            .then((r) => r.first.values.first),
-        'type': 'OPENING',
-        'qty': x[4],
-        'created_at': DateTime.now().toIso8601String(),
-      });
-    }
+    await _createTokenStorage(db);
+    await _createRecordStorage(db);
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
@@ -233,6 +291,105 @@ class DatabaseService {
         'ALTER TABLE stock_transactions ADD COLUMN order_id INTEGER',
       );
     }
+    if (oldVersion < 3) await _createBusinessProfile(db);
+    if (oldVersion < 4) await _createTokenStorage(db);
+    if (oldVersion < 5) await _createRecordStorage(db);
+  }
+
+  // A missing order_info or product_settings row means the defaults (dine in,
+  // stock tracked), so records made before version 5 need no rewriting.
+  Future<void> _createRecordStorage(Database db) async {
+    await db.execute('''CREATE TABLE parties(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
+      name TEXT NOT NULL, phone TEXT, address TEXT, created_at TEXT NOT NULL)''');
+    await db.execute('''CREATE TABLE order_info(
+      order_id INTEGER PRIMARY KEY, order_type TEXT NOT NULL,
+      party_id INTEGER, phone TEXT, address TEXT,
+      delivery_charge REAL NOT NULL DEFAULT 0, discount REAL NOT NULL DEFAULT 0,
+      discount_percent INTEGER NOT NULL DEFAULT 0, delivery_status TEXT,
+      cancelled_at TEXT)''');
+    await db.execute('''CREATE TABLE party_payments(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, party_id INTEGER NOT NULL,
+      amount REAL NOT NULL, mode TEXT NOT NULL, paid_at TEXT NOT NULL)''');
+    await db.execute('''CREATE TABLE purchases(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, party_id INTEGER NOT NULL,
+      total REAL NOT NULL, created_at TEXT NOT NULL)''');
+    await db.execute('''CREATE TABLE purchase_items(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, purchase_id INTEGER NOT NULL,
+      product_id INTEGER NOT NULL, qty REAL NOT NULL, cost REAL NOT NULL)''');
+    await db.execute('''CREATE TABLE product_settings(
+      product_id INTEGER PRIMARY KEY, track_stock INTEGER NOT NULL DEFAULT 1,
+      cost REAL)''');
+  }
+
+  Future<void> _createTokenStorage(Database db) async {
+    await db.execute('''CREATE TABLE token_metadata(
+      order_id INTEGER PRIMARY KEY, token_day TEXT NOT NULL,
+      sequence INTEGER NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
+      edited_at TEXT, UNIQUE(token_day, sequence))''');
+    await db.execute('''CREATE TABLE order_line_snapshots(
+      order_item_id INTEGER PRIMARY KEY, name TEXT NOT NULL, unit TEXT NOT NULL)''');
+    await db.execute('''INSERT INTO order_line_snapshots
+      SELECT oi.id, p.name, p.unit FROM order_items oi
+      JOIN products p ON p.id=oi.product_id''');
+    await db.execute('''CREATE TABLE token_edits(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER NOT NULL,
+      previous_state TEXT NOT NULL, edited_at TEXT NOT NULL)''');
+    await db.execute(
+        'CREATE TABLE app_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  }
+
+  Future<void> assignTokenNumber(DatabaseExecutor txn, int orderId,
+      {DateTime? issuedAt}) async {
+    final now = issuedAt ?? DateTime.now();
+    final day =
+        '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    final rows = await txn.rawQuery(
+        'SELECT COALESCE(MAX(sequence),0)+1 AS next FROM token_metadata WHERE token_day=?',
+        [day]);
+    await txn.insert('token_metadata', {
+      'order_id': orderId,
+      'token_day': day,
+      'sequence': rows.single['next']
+    });
+  }
+
+  Future<void> _createBusinessProfile(Database db) async {
+    // The logo is part of the DB so existing SQLite backup/restore includes it.
+    await db.execute('''
+      CREATE TABLE business_profile(
+        id INTEGER PRIMARY KEY CHECK(id = 1),
+        restaurant_name TEXT NOT NULL,
+        logo BLOB NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    ''');
+  }
+
+  Future<Map<String, Object?>?> getBusinessProfile() async {
+    final database = await db;
+    final rows = await database.query('business_profile', where: 'id=1');
+    return rows.isEmpty ? null : rows.single;
+  }
+
+  Future<void> saveBusinessProfile(String name, Uint8List logo) async {
+    final cleanName = name.trim();
+    if (cleanName.isEmpty || cleanName.length > 80) {
+      throw ArgumentError('Restaurant name must contain 1 to 80 characters.');
+    }
+    if (logo.isEmpty || logo.length > 2 * 1024 * 1024) {
+      throw ArgumentError('Choose a logo smaller than 2 MB.');
+    }
+    final database = await db;
+    await database.insert(
+        'business_profile',
+        {
+          'id': 1,
+          'restaurant_name': cleanName,
+          'logo': logo,
+          'updated_at': DateTime.now().toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   Future<List<RestaurantTable>> getTables() async {
@@ -259,25 +416,35 @@ class DatabaseService {
     return rows.map(Customer.fromMap).toList();
   }
 
-  Future<int> createCustomer(int tableId, String name) async {
+  Future<int> createCustomer(int tableId, String name,
+      {DateTime? issuedAt}) async {
     final d = await db;
     final cleanName = name.trim();
     if (cleanName.isEmpty) {
       throw Exception('Customer name is required');
     }
+    final issued = issuedAt ?? DateTime.now();
+    final timestamp = issued.toIso8601String();
 
     return d.transaction((txn) async {
+      // Table 0 is used by take away and delivery orders.
+      if (tableId != 0 &&
+          (await txn.query('tables', where: 'id=?', whereArgs: [tableId]))
+              .isEmpty) {
+        throw Exception('Choose an available restaurant table.');
+      }
       final id = await txn.insert('customers', {
         'table_id': tableId,
         'name': cleanName,
-        'created_at': DateTime.now().toIso8601String(),
+        'created_at': timestamp,
       });
-      await txn.insert('orders', {
+      final orderId = await txn.insert('orders', {
         'table_id': tableId,
         'customer_id': id,
         'status': 'DRAFT',
-        'created_at': DateTime.now().toIso8601String(),
+        'created_at': timestamp,
       });
+      await assignTokenNumber(txn, orderId, issuedAt: issued);
       await txn.update('tables', {'status': 'OPEN'},
           where: 'id=?', whereArgs: [tableId]);
       return id;
@@ -334,11 +501,13 @@ class DatabaseService {
 
   Future<List<Product>> getProducts({String? category}) async {
     final d = await db;
-    final rows = category == null
-        ? await d.rawQuery(
-            'SELECT * FROM products WHERE active=1 ORDER BY name, unit')
-        : await d.rawQuery('''
-          SELECT p.* FROM products p JOIN categories c ON c.id=p.category_id
+    final rows = category == null ? await d.rawQuery('''
+          SELECT p.*, s.track_stock, s.cost FROM products p
+          LEFT JOIN product_settings s ON s.product_id=p.id
+          WHERE p.active=1 ORDER BY p.name, p.unit''') : await d.rawQuery('''
+          SELECT p.*, s.track_stock, s.cost FROM products p
+          JOIN categories c ON c.id=p.category_id
+          LEFT JOIN product_settings s ON s.product_id=p.id
           WHERE p.active=1 AND c.name=? ORDER BY p.name,p.unit
         ''', [category]);
     return rows.map(Product.fromMap).toList();
@@ -353,8 +522,9 @@ class DatabaseService {
   Future<List<OrderItem>> getOrderItems(int orderId) async {
     final d = await db;
     final rows = await d.rawQuery('''
-      SELECT oi.*, p.name product_name, p.unit
+      SELECT oi.*, COALESCE(s.name,p.name) product_name, COALESCE(s.unit,p.unit) unit
       FROM order_items oi JOIN products p ON p.id=oi.product_id
+      LEFT JOIN order_line_snapshots s ON s.order_item_id=oi.id
       WHERE oi.order_id=? ORDER BY oi.id
     ''', [orderId]);
     return rows.map(OrderItem.fromMap).toList();
@@ -397,12 +567,18 @@ class DatabaseService {
         throw Exception('${productRows.first['name']} stock is insufficient');
       }
 
+      await _recordLegacyEdit(txn, orderId);
       if (existing.isEmpty) {
-        await txn.insert('order_items', {
+        final itemId = await txn.insert('order_items', {
           'order_id': orderId,
           'product_id': product.id,
           'qty': 1,
           'price': product.price,
+        });
+        await txn.insert('order_line_snapshots', {
+          'order_item_id': itemId,
+          'name': product.name,
+          'unit': product.unit
         });
       } else {
         await txn.update(
@@ -437,6 +613,7 @@ class DatabaseService {
         throw Exception('${rows.first['name']} stock is insufficient');
       }
 
+      await _recordLegacyEdit(txn, rows.first['order_id'] as int);
       if (next <= 0) {
         await txn.delete('order_items', where: 'id=?', whereArgs: [itemId]);
       } else {
@@ -448,6 +625,27 @@ class DatabaseService {
         );
       }
     });
+  }
+
+  Future<void> _recordLegacyEdit(DatabaseExecutor txn, int orderId) async {
+    final orders =
+        await txn.query('orders', where: 'id=?', whereArgs: [orderId]);
+    final items = await txn.rawQuery(
+        '''SELECT oi.*, COALESCE(s.name,p.name) product_name,
+      COALESCE(s.unit,p.unit) unit FROM order_items oi JOIN products p ON p.id=oi.product_id
+      LEFT JOIN order_line_snapshots s ON s.order_item_id=oi.id WHERE oi.order_id=?''',
+        [orderId]);
+    final payments =
+        await txn.query('payments', where: 'order_id=?', whereArgs: [orderId]);
+    final now = DateTime.now().toIso8601String();
+    await txn.insert('token_edits', {
+      'order_id': orderId,
+      'previous_state': jsonEncode(
+          {'order': orders.single, 'items': items, 'payments': payments}),
+      'edited_at': now
+    });
+    await txn.update('token_metadata', {'edited_at': now},
+        where: 'order_id=?', whereArgs: [orderId]);
   }
 
   Future<Map<String, dynamic>> finalizeOrder(
@@ -472,11 +670,13 @@ class DatabaseService {
       for (final row in itemRows) {
         final qty = (row['qty'] as num).toDouble();
         final stock = (row['stock'] as num).toDouble();
-        if (stock < qty)
+        if (stock < qty) {
           throw Exception('${row['product_name']} stock is insufficient');
+        }
         total += qty * (row['price'] as num).toDouble();
       }
 
+      await _recordLegacyEdit(txn, orderId);
       final now = DateTime.now().toIso8601String();
       await txn.update('orders', {'status': 'CLOSED', 'closed_at': now},
           where: 'id=?', whereArgs: [orderId]);
@@ -524,22 +724,26 @@ class DatabaseService {
 
   Future<Map<String, dynamic>> todaySummary() async {
     final d = await db;
+    final now = DateTime.now();
+    final end = DateTime(now.year, now.month, now.day + 1).toIso8601String();
     final start =
         DateTime(DateTime.now().year, DateTime.now().month, DateTime.now().day)
             .toIso8601String();
     final row = (await d.rawQuery('''
       SELECT COUNT(*) bills, COALESCE(SUM(amount),0) sales
-      FROM payments WHERE paid_at>=?
-    ''', [start])).first;
+      FROM payments WHERE paid_at>=? AND paid_at<?
+      AND order_id NOT IN (SELECT id FROM orders WHERE status='CANCELLED')
+    ''', [start, end])).first;
     final open =
         (await d.rawQuery("SELECT COUNT(*) c FROM tables WHERE status='OPEN'"))
             .first['c'] as int;
     final draft =
         (await d.rawQuery("SELECT COUNT(*) c FROM orders WHERE status='DRAFT'"))
             .first['c'] as int;
-    final low = (await d.rawQuery(
-            'SELECT COUNT(*) c FROM products WHERE active=1 AND stock<=low_stock_at'))
-        .first['c'] as int;
+    final low = (await d.rawQuery('''SELECT COUNT(*) c FROM products p
+            LEFT JOIN product_settings s ON s.product_id=p.id
+            WHERE p.active=1 AND COALESCE(s.track_stock,1)=1
+            AND p.stock<=p.low_stock_at''')).first['c'] as int;
     return {
       'bills': row['bills'] ?? 0,
       'sales': ((row['sales'] ?? 0) as num).toDouble(),
@@ -557,15 +761,15 @@ class DatabaseService {
     final end =
         DateTime(target.year, target.month, target.day + 1).toIso8601String();
     final rows = await d.rawQuery('''
-      SELECT pay.id, pay.order_id, pay.bill_no, t.name table_name,
+      SELECT pay.id, pay.order_id, pay.bill_no, COALESCE(t.name,'No table') table_name,
               c.name customer_name, o.created_at created_at,
               o.closed_at finalized_at,
              pay.amount total, pay.mode payment_mode
       FROM payments pay
       JOIN orders o ON o.id=pay.order_id
-      JOIN tables t ON t.id=o.table_id
+      LEFT JOIN tables t ON t.id=o.table_id
       JOIN customers c ON c.id=o.customer_id
-      WHERE pay.paid_at>=? AND pay.paid_at<?
+      WHERE pay.paid_at>=? AND pay.paid_at<? AND o.status='CLOSED'
       ORDER BY pay.id DESC
     ''', [start, end]);
     return rows.map(Bill.fromMap).toList();
@@ -574,14 +778,15 @@ class DatabaseService {
   Future<List<Bill>> getAllBills() async {
     final d = await db;
     final rows = await d.rawQuery('''
-      SELECT pay.id, pay.order_id, pay.bill_no, t.name table_name,
+      SELECT pay.id, pay.order_id, pay.bill_no, COALESCE(t.name,'No table') table_name,
               c.name customer_name, o.created_at created_at,
               o.closed_at finalized_at,
              pay.amount total, pay.mode payment_mode
       FROM payments pay
       JOIN orders o ON o.id=pay.order_id
-      JOIN tables t ON t.id=o.table_id
+      LEFT JOIN tables t ON t.id=o.table_id
       JOIN customers c ON c.id=o.customer_id
+      WHERE o.status='CLOSED'
       ORDER BY pay.id DESC
     ''');
     return rows.map(Bill.fromMap).toList();
@@ -649,10 +854,14 @@ class DatabaseService {
   }
 
   Future<void> addStock(int productId, double qty) async {
+    if (!qty.isFinite || qty <= 0) {
+      throw const FormatException('Stock quantity must be a positive number.');
+    }
     final d = await db;
     await d.transaction((txn) async {
-      await txn.rawUpdate(
+      final changed = await txn.rawUpdate(
           'UPDATE products SET stock=stock+? WHERE id=?', [qty, productId]);
+      if (changed != 1) throw const FormatException('Item not found.');
       await txn.insert('stock_transactions', {
         'product_id': productId,
         'type': 'RESTOCK',
@@ -750,6 +959,7 @@ class DatabaseService {
     required double price,
     required double stock,
     required double lowStockAt,
+    bool trackStock = true,
   }) async {
     final d = await db;
 
@@ -761,12 +971,16 @@ class DatabaseService {
       throw Exception('Unit / serving size is required');
     }
 
-    if (price <= 0) {
+    if (!price.isFinite || price <= 0) {
       throw Exception('Price must be greater than 0');
     }
 
-    if (stock < 0) {
+    if (!stock.isFinite || stock < 0) {
       throw Exception('Stock cannot be negative');
+    }
+
+    if (!lowStockAt.isFinite || lowStockAt < 0) {
+      throw const FormatException('Low-stock limit must be zero or greater.');
     }
 
     final id = await d.insert(
@@ -781,6 +995,10 @@ class DatabaseService {
         'active': 1,
       },
     );
+
+    if (!trackStock) {
+      await d.insert('product_settings', {'product_id': id, 'track_stock': 0});
+    }
 
     if (stock > 0) {
       await d.insert(
@@ -815,8 +1033,12 @@ class DatabaseService {
       throw Exception('Unit / serving size is required');
     }
 
-    if (price <= 0) {
+    if (!price.isFinite || price <= 0) {
       throw Exception('Price must be greater than 0');
+    }
+
+    if (!lowStockAt.isFinite || lowStockAt < 0) {
+      throw const FormatException('Low-stock limit must be zero or greater.');
     }
 
     await d.update(
@@ -862,10 +1084,10 @@ class DatabaseService {
   Future<List<Product>> getAllProductsForManagement() async {
     final d = await db;
 
-    final rows = await d.query(
-      'products',
-      orderBy: 'name ASC, unit ASC',
-    );
+    final rows = await d.rawQuery('''
+      SELECT p.*, s.track_stock, s.cost FROM products p
+      LEFT JOIN product_settings s ON s.product_id=p.id
+      ORDER BY p.name, p.unit''');
 
     return rows.map(Product.fromMap).toList();
   }

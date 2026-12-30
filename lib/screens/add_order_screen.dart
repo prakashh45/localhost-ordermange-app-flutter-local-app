@@ -26,12 +26,13 @@ class _AddOrderScreenState extends State<AddOrderScreen> {
     final c = await DatabaseService.instance.getCategories();
     final p = await DatabaseService.instance.getProducts(category: selected);
     final items = await DatabaseService.instance.getOrderItems(widget.orderId);
-    if (mounted)
+    if (mounted) {
       setState(() {
         cats = c;
         products = p;
         cartItems = {for (final item in items) item.productId: item};
       });
+    }
   }
 
   Future<void> changeItemQuantity(Product product, double delta) async {
@@ -70,11 +71,12 @@ class _AddOrderScreenState extends State<AddOrderScreen> {
                 onChanged: (q) async {
                   final all = await DatabaseService.instance
                       .getProducts(category: selected);
-                  if (mounted)
+                  if (mounted) {
                     setState(() => products = all
                         .where((p) =>
                             p.name.toLowerCase().contains(q.toLowerCase()))
                         .toList());
+                  }
                 },
                 decoration: const InputDecoration(
                     prefixIcon: Icon(Icons.search), hintText: 'Search item...'),

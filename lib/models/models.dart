@@ -55,6 +55,8 @@ class Product {
   final double stock;
   final double lowStockAt;
   final bool active;
+  final bool trackStock;
+  final double? cost;
 
   Product({
     required this.id,
@@ -65,6 +67,8 @@ class Product {
     required this.stock,
     required this.lowStockAt,
     required this.active,
+    this.trackStock = true,
+    this.cost,
   });
 
   factory Product.fromMap(Map<String, dynamic> m) => Product(
@@ -76,6 +80,8 @@ class Product {
         stock: (m['stock'] ?? 0).toDouble(),
         lowStockAt: (m['low_stock_at'] ?? 0).toDouble(),
         active: (m['active'] ?? 1) == 1,
+        trackStock: (m['track_stock'] ?? 1) == 1,
+        cost: (m['cost'] as num?)?.toDouble(),
       );
 }
 

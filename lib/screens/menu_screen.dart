@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 
 import '../models/models.dart';
 import '../services/database_service.dart';
+import '../services/records_service.dart';
 import '../widgets/common.dart';
+import '../widgets/form_dialog.dart';
+import '../widgets/product_icon.dart';
 
 class MenuScreen extends StatefulWidget {
   const MenuScreen({super.key});
@@ -164,6 +167,21 @@ class _MenuScreenState extends State<MenuScreen> {
     );
   }
 
+  Future<void> adjustStock(Product product) async {
+    final values = await showForm(context, 'Correct stock: ${product.name}', [
+      const FormItem('Change (use - to reduce)', number: true),
+      const FormItem('Reason', initial: 'Damaged'),
+    ]);
+    if (values == null) return;
+    try {
+      await RecordsService.instance
+          .adjustStock(product.id, double.tryParse(values[0]) ?? 0, values[1]);
+      await load();
+    } on FormatException catch (error) {
+      if (mounted) showMessage(context, error);
+    }
+  }
+
   Future<String?> _askForCategoryName({Category? category}) async {
     final controller = TextEditingController();
     controller.text = category?.name ?? '';
@@ -184,7 +202,7 @@ class _MenuScreenState extends State<MenuScreen> {
             },
             decoration: InputDecoration(
               labelText: 'Category name',
-              hintText: 'Example: Whisky',
+              hintText: 'Example: Starters',
               errorText: errorText.isEmpty ? null : errorText,
               prefixIcon: const Icon(Icons.category_outlined),
             ),
@@ -321,11 +339,12 @@ class _MenuScreenState extends State<MenuScreen> {
 
     final lowStock = activeProducts
         .where(
-          (p) => p.stock > 0 && p.stock <= p.lowStockAt,
+          (p) => p.trackStock && p.stock > 0 && p.stock <= p.lowStockAt,
         )
         .length;
 
-    final outOfStock = activeProducts.where((p) => p.stock <= 0).length;
+    final outOfStock =
+        activeProducts.where((p) => p.trackStock && p.stock <= 0).length;
 
     return Scaffold(
       appBar: AppBar(
@@ -391,8 +410,8 @@ class _MenuScreenState extends State<MenuScreen> {
                         decoration: BoxDecoration(
                           color: Colors.white,
                           borderRadius: BorderRadius.circular(14),
-                          border:
-                              Border.all(color: Colors.black.withOpacity(.05)),
+                          border: Border.all(
+                              color: Colors.black.withValues(alpha: .05)),
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
@@ -476,6 +495,7 @@ class _MenuScreenState extends State<MenuScreen> {
                 onEdit: () => editItem(product),
                 onDelete: () => deleteItem(product),
                 onStock: () => addStock(product),
+                onAdjust: () => adjustStock(product),
               ),
             ),
             if (filtered.isEmpty)
@@ -522,7 +542,7 @@ class _SummaryBox extends StatelessWidget {
         color: Colors.white,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: Colors.black.withOpacity(.05),
+          color: Colors.black.withValues(alpha: .05),
         ),
       ),
       child: Column(
@@ -562,19 +582,22 @@ class _ProductCard extends StatelessWidget {
   final VoidCallback onEdit;
   final VoidCallback onDelete;
   final VoidCallback onStock;
+  final VoidCallback onAdjust;
 
   const _ProductCard({
     required this.product,
     required this.onEdit,
     required this.onDelete,
     required this.onStock,
+    required this.onAdjust,
   });
 
   @override
   Widget build(BuildContext context) {
-    final out = product.stock <= 0;
+    final tracked = product.trackStock;
+    final out = tracked && product.stock <= 0;
 
-    final low = !out && product.stock <= product.lowStockAt;
+    final low = tracked && !out && product.stock <= product.lowStockAt;
 
     final Color stockColor;
 
@@ -594,7 +617,7 @@ class _ProductCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(.035),
+            color: Colors.black.withValues(alpha: .035),
             blurRadius: 8,
             offset: const Offset(0, 3),
           ),
@@ -609,12 +632,7 @@ class _ProductCard extends StatelessWidget {
               color: softBlue,
               borderRadius: BorderRadius.circular(14),
             ),
-            child: Icon(
-              product.name.toLowerCase().contains('snack')
-                  ? Icons.restaurant
-                  : Icons.local_bar,
-              color: primary,
-            ),
+            child: ProductIcon(name: product.name),
           ),
           const SizedBox(width: 11),
           Expanded(
@@ -661,7 +679,11 @@ class _ProductCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               Text(
-                out ? 'OUT' : '${product.stock.toStringAsFixed(0)} left',
+                !tracked
+                    ? 'Not tracked'
+                    : out
+                        ? 'OUT'
+                        : '${product.stock.toStringAsFixed(0)} left',
                 style: TextStyle(
                   color: stockColor,
                   fontSize: 11,
@@ -694,23 +716,26 @@ class _ProductCard extends StatelessWidget {
                   ),
                 ],
               ),
-              SizedBox(
-                height: 30,
-                child: OutlinedButton(
-                  onPressed: onStock,
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 9,
+              if (tracked)
+                TextButton(onPressed: onAdjust, child: const Text('Correct')),
+              if (tracked)
+                SizedBox(
+                  height: 30,
+                  child: OutlinedButton(
+                    onPressed: onStock,
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                      ),
                     ),
-                  ),
-                  child: const Text(
-                    '+ Stock',
-                    style: TextStyle(
-                      fontSize: 11,
+                    child: const Text(
+                      '+ Stock',
+                      style: TextStyle(
+                        fontSize: 11,
+                      ),
                     ),
                   ),
                 ),
-              ),
             ],
           ),
         ],
@@ -726,11 +751,13 @@ class _ProductCard extends StatelessWidget {
 class ProductDialog extends StatefulWidget {
   final List<Category> categories;
   final Product? product;
+  final String initialUnit;
 
   const ProductDialog({
     super.key,
     required this.categories,
     this.product,
+    this.initialUnit = 'Plate',
   });
 
   @override
@@ -744,6 +771,7 @@ class _ProductDialogState extends State<ProductDialog> {
   late TextEditingController lowStockController;
 
   int? categoryId;
+  bool trackStock = true;
 
   String unit = '30ml';
 
@@ -770,21 +798,22 @@ class _ProductDialogState extends State<ProductDialog> {
     );
 
     priceController = TextEditingController(
-      text: p?.price.toStringAsFixed(0) ?? '',
+      text: p?.price.toString() ?? '',
     );
 
     stockController = TextEditingController(
-      text: p?.stock.toStringAsFixed(0) ?? '0',
+      text: p?.stock.toString() ?? '0',
     );
 
     lowStockController = TextEditingController(
-      text: p?.lowStockAt.toStringAsFixed(0) ?? '10',
+      text: p?.lowStockAt.toString() ?? '10',
     );
 
     categoryId = p?.categoryId ??
         (widget.categories.isNotEmpty ? widget.categories.first.id : null);
 
-    unit = p?.unit ?? '30ml';
+    unit = p?.unit ?? widget.initialUnit;
+    trackStock = p?.trackStock ?? true;
 
     if (!units.contains(unit)) {
       unit = 'Piece';
@@ -832,7 +861,8 @@ class _ProductDialogState extends State<ProductDialog> {
           name: nameController.text,
           unit: unit,
           price: price,
-          stock: stock,
+          stock: trackStock ? stock : 0,
+          trackStock: trackStock,
           lowStockAt: lowStock,
         );
       } else {
@@ -844,6 +874,9 @@ class _ProductDialogState extends State<ProductDialog> {
           price: price,
           lowStockAt: lowStock,
         );
+        final db = await DatabaseService.instance.db;
+        await RecordsService.instance
+            .saveItemSettings(db, widget.product!.id, trackStock: trackStock);
       }
 
       if (!mounted) return;
@@ -881,13 +914,13 @@ class _ProductDialogState extends State<ProductDialog> {
               controller: nameController,
               decoration: const InputDecoration(
                 labelText: 'Item Name',
-                hintText: 'Example: Royal Stag',
-                prefixIcon: Icon(Icons.local_bar),
+                hintText: 'Example: Masala Dosa',
+                prefixIcon: Icon(Icons.restaurant_menu),
               ),
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<int>(
-              value: categoryId,
+              initialValue: categoryId,
               decoration: const InputDecoration(
                 labelText: 'Category',
                 prefixIcon: Icon(Icons.category),
@@ -908,7 +941,7 @@ class _ProductDialogState extends State<ProductDialog> {
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
-              value: unit,
+              initialValue: unit,
               decoration: const InputDecoration(
                 labelText: 'Serving / Unit',
                 prefixIcon: Icon(Icons.straighten),
@@ -941,30 +974,38 @@ class _ProductDialogState extends State<ProductDialog> {
                 prefixIcon: Icon(Icons.currency_rupee),
               ),
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: stockController,
-              enabled: !editing,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
-              ),
-              decoration: const InputDecoration(
-                labelText: 'Opening Stock',
-                prefixIcon: Icon(Icons.inventory_2),
-                helperText: 'For new items only',
-              ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Track stock'),
+              subtitle: const Text('Turn off for food cooked to order'),
+              value: trackStock,
+              onChanged: (value) => setState(() => trackStock = value),
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: lowStockController,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
+            if (trackStock) ...[
+              TextField(
+                controller: stockController,
+                enabled: !editing,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Opening Stock',
+                  prefixIcon: Icon(Icons.inventory_2),
+                  helperText: 'For new items only',
+                ),
               ),
-              decoration: const InputDecoration(
-                labelText: 'Low Stock Alert At',
-                prefixIcon: Icon(Icons.warning_amber),
+              const SizedBox(height: 12),
+              TextField(
+                controller: lowStockController,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Low Stock Alert At',
+                  prefixIcon: Icon(Icons.warning_amber),
+                ),
               ),
-            ),
+            ],
           ],
         ),
       ),

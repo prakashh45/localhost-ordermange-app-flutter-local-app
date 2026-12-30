@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../services/database_service.dart';
+import '../services/business_service.dart';
 import '../widgets/common.dart';
 
 class LocalDatabaseScreen extends StatefulWidget {
@@ -96,16 +97,28 @@ class _BackupDatabaseScreenState extends State<BackupDatabaseScreen> {
     setState(() => busy = true);
     try {
       final stamp = _timestamp();
-      final path = '${Directory.systemTemp.path}/gavthan_backup_$stamp.db';
+      if (Platform.isWindows) {
+        final destination = await FilePicker.platform.saveFile(
+            dialogTitle: 'Save database backup',
+            fileName: 'tap_tally_backup_$stamp.db',
+            type: FileType.custom,
+            allowedExtensions: ['db']);
+        if (destination == null) return;
+        await DatabaseService.instance.createDatabaseBackup(destination);
+        if (mounted) _message('Backup saved.');
+        return;
+      }
+      final path =
+          '${Directory.systemTemp.path}/tap_tally_backup_${stamp}_${DateTime.now().microsecondsSinceEpoch}.db';
       final file = await DatabaseService.instance.createDatabaseBackup(path);
       await Share.shareXFiles(
         [XFile(file.path, mimeType: 'application/octet-stream')],
-        text: 'Gavthan Bar and Restro database backup',
+        text: 'Tap Tally database backup',
       );
       if (!mounted) return;
       _message('Backup created. Choose where to save or share it.');
     } catch (value) {
-      if (mounted) _message('Backup failed: $value');
+      if (mounted) _message('Unable to create backup. Please try again.');
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -168,10 +181,14 @@ class _RestoreDatabaseScreenState extends State<RestoreDatabaseScreen> {
     setState(() => busy = true);
     try {
       await DatabaseService.instance.restoreDatabase(path);
+      await BusinessService.instance.load();
       if (!mounted) return;
       _message('Database restored successfully.');
     } catch (value) {
-      if (mounted) _message('Restore failed: $value');
+      if (mounted) {
+        _message(
+            'Unable to restore this backup. Your previous data was retained.');
+      }
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -182,7 +199,7 @@ class _RestoreDatabaseScreenState extends State<RestoreDatabaseScreen> {
         title: 'Restore Backup',
         icon: Icons.restore,
         description:
-            'Select a valid Gavthan .db backup to replace current data.',
+            'Select a valid Tap Tally or Gavthan .db backup. Current data is kept in a recovery copy before replacement.',
         buttonLabel: 'Choose Backup File',
         busy: busy,
         onPressed: restore,

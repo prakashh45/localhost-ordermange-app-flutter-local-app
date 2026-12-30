@@ -1,38 +1,37 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'screens/splash_screen.dart';
+import 'theme/app_theme.dart';
+import 'services/desktop_database.dart';
 
-void main() async {
+void main(List<String> arguments) async {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const GavthanApp());
+  LicenseRegistry.addLicense(() async* {
+    yield LicenseEntryWithLineBreaks(
+        ['Inter'], await rootBundle.loadString('assets/fonts/OFL.txt'));
+  });
+  final directories =
+      arguments.where((argument) => argument.startsWith('--data-directory='));
+  final dataDirectory = directories.isEmpty
+      ? null
+      : directories.first.substring('--data-directory='.length);
+  runApp(GavthanApp(
+      prepareDatabase: () =>
+          DesktopDatabase.initialize(dataDirectory: dataDirectory)));
 }
 
 class GavthanApp extends StatelessWidget {
-  const GavthanApp({super.key});
+  const GavthanApp({super.key, this.prepareDatabase});
+  final Future<void> Function()? prepareDatabase;
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: 'Gavthan Bar and Restro',
-      theme: ThemeData(
-        useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF0B3B57)),
-        scaffoldBackgroundColor: const Color(0xFFF7F9FB),
-        appBarTheme: const AppBarTheme(
-          backgroundColor: Color(0xFF0B3B57),
-          foregroundColor: Colors.white,
-          centerTitle: true,
-        ),
-        inputDecorationTheme: InputDecorationTheme(
-          filled: true,
-          fillColor: Colors.white,
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.all(Radius.circular(12)),
-            borderSide: BorderSide.none,
-          ),
-        ),
-      ),
-      home: const SplashScreen(),
+      title: 'Tap Tally',
+      theme: AppTheme.light,
+      home: SplashScreen(prepareDatabase: prepareDatabase),
     );
   }
 }
